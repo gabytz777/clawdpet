@@ -45,8 +45,10 @@ S = int(os.environ.get("CLAWDPET_SCALE", "6"))  # size of one "pixel"
 FPS = 30
 SLEEP_AFTER = 10 * 60  # seconds of quiet before napping
 STALE_SESSION = 15 * 60
-# quit by itself once Claude Code is closed (set CLAWDPET_AUTOCLOSE=0 to keep it around)
-AUTOCLOSE = os.environ.get("CLAWDPET_AUTOCLOSE", "1") == "1"
+# When Claude Code starts the pet (--with-claude), it leaves again once Claude is
+# closed. Opened as an app, it stays. CLAWDPET_AUTOCLOSE=0 always keeps it around.
+AUTOCLOSE = "--with-claude" in sys.argv and os.environ.get("CLAWDPET_AUTOCLOSE", "1") == "1"
+ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon-256.png")
 
 HALF = 7 * S          # half the pet's width (along the surface)
 TALL = 9 * S          # pet height (away from the surface)
@@ -761,6 +763,11 @@ class ClawdPet(QWidget):
     def _debug(self, data):
         if "ask" in data:
             self.ask(data["ask"])
+        if data.get("hello"):
+            self._wake()
+            self.autoclose = False  # opened as an app: stay
+            self._hop(10)
+            self.message("i'm right here!", "click me to ask claude something", timeout=4)
         if data.get("close_ask"):
             self.askbox.hide()
         if data.get("open_ask"):
@@ -1317,6 +1324,9 @@ def make_handler(bridge):
         def do_GET(self):
             if self.path == "/ping":
                 self._send(200, b'{"ok": true}')
+            elif self.path == "/hello":  # the app was opened again: say hi
+                bridge.debug.emit({"hello": True})
+                self._send(200, b'{"ok": true}')
             else:
                 self._send(404)
 
@@ -1388,13 +1398,23 @@ def main():
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), None)
     except OSError:
-        print(f"clawdpet: something is already on port {PORT}, is clawdpet already running?",
-              file=sys.stderr)
-        sys.exit(1)
+        # already running? then just wave
+        import urllib.request
+        try:
+            if "--with-claude" not in sys.argv:
+                urllib.request.urlopen(f"http://127.0.0.1:{PORT}/hello", timeout=1).read()
+            print("clawdpet: already running")
+            sys.exit(0)
+        except OSError:
+            print(f"clawdpet: something else is using port {PORT}", file=sys.stderr)
+            sys.exit(1)
 
     app = QApplication(sys.argv)
     app.setApplicationName("ClawdPet")
     app.setQuitOnLastWindowClosed(False)
+    if os.path.exists(ICON):
+        from PySide6.QtGui import QIcon
+        app.setWindowIcon(QIcon(ICON))
     hide_dock_icon()
 
     bridge = Bridge()

@@ -14,9 +14,9 @@ case "$1" in
       DIR=$(cd "$(dirname "$0")" && pwd)
       LOG="${TMPDIR:-/tmp}/clawdpet.log"
       if command -v setsid >/dev/null 2>&1; then
-        setsid "$DIR/run.sh" >"$LOG" 2>&1 </dev/null &
+        setsid "$DIR/run.sh" --with-claude >"$LOG" 2>&1 </dev/null &
       else
-        nohup "$DIR/run.sh" >"$LOG" 2>&1 </dev/null &
+        nohup "$DIR/run.sh" --with-claude >"$LOG" 2>&1 </dev/null &
       fi
       # deliver this event once the pet is up, without holding up Claude
       payload=$(cat)

@@ -14,4 +14,6 @@ if [ ! -x .venv/bin/python ] || ! .venv/bin/python -c "import PySide6" 2>/dev/nu
   fi
 fi
 
+[ "$1" = "--setup" ] && exit 0   # install.py uses this to prepare .venv ahead of time
+
 exec .venv/bin/python clawdpet.py "$@"
