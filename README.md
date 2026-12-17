@@ -6,10 +6,20 @@ A little pixel Clawd that lives on your desktop and keeps you posted on Claude C
 - jumps up and asks you when Claude needs permission: **Allow** / **Deny** / **Terminal**
   (Terminal, or no answer within 2 minutes, falls back to Claude Code's normal prompt)
 - celebrates when Claude is done, and tells you when Claude is waiting on you
+- **click it to ask Claude something**: questions get a short answer in a speech
+  bubble, tasks get done and Clawd just tells you "done!" (with a one-line recap)
 - wanders, climbs the edges of your screen, hangs off the top, naps when it's quiet
 
-Drag it around (drop it near an edge and it grabs on), click to poke it,
-right-click for the menu.
+Drag it around (drop it near an edge and it grabs on), right-click for the menu.
+
+### Asking Clawd
+
+Click Clawd, type, press Enter. It runs `claude -p` in the folder you last used
+Claude Code in (or your home folder), with a note telling Claude to keep the reply
+bubble-sized. Anything that needs permission pops up the usual Allow / Deny bubble.
+Follow-ups within 15 minutes continue the same chat; right-click → **Start a new chat**
+to reset, or **Stop asking** to cancel one that's running. These runs use your
+Claude Code plan or API key like any other session.
 
 Works on **macOS** and **Linux** (X11 / XWayland).
 

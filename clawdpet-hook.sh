@@ -6,6 +6,7 @@
 PORT="${CLAWDPET_PORT:-47823}"
 BASE="http://127.0.0.1:$PORT"
 URL="$BASE/hook/$1"
+ASK="X-Clawdpet-Ask: ${CLAWDPET_ASK:-0}"   # set when Clawd itself asked Claude something
 
 case "$1" in
   SessionStart|UserPromptSubmit)
@@ -26,7 +27,7 @@ case "$1" in
           sleep 0.5; i=$((i + 1))
         done
         printf '%s' "$payload" | curl -s --max-time 1 -o /dev/null \
-          -H 'Content-Type: application/json' --data-binary @- "$URL"
+          -H 'Content-Type: application/json' -H "$ASK" --data-binary @- "$URL"
       ) >/dev/null 2>&1 </dev/null &
       exit 0
     fi
@@ -35,9 +36,9 @@ esac
 
 if [ "$1" = "PermissionRequest" ]; then
   # Waits for Allow / Deny on the pet. An empty reply means "ask in the terminal".
-  out=$(curl -s --max-time 170 -H 'Content-Type: application/json' --data-binary @- "$URL" 2>/dev/null) \
+  out=$(curl -s --max-time 170 -H 'Content-Type: application/json' -H "$ASK" --data-binary @- "$URL" 2>/dev/null) \
     && [ -n "$out" ] && printf '%s\n' "$out"
 else
-  curl -s --max-time 1 -o /dev/null -H 'Content-Type: application/json' --data-binary @- "$URL" 2>/dev/null
+  curl -s --max-time 1 -o /dev/null -H 'Content-Type: application/json' -H "$ASK" --data-binary @- "$URL" 2>/dev/null
 fi
 exit 0

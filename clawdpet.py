@@ -34,7 +34,7 @@ if sys.platform.startswith("linux"):
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen, QPolygonF, QRegion  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QPushButton,
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
     QVBoxLayout, QWidget,
 )
 
@@ -70,6 +70,28 @@ PAPER = QColor("#faf9f5")
 RED = QColor("#c0392b")
 
 QUESTION_TOOLS = {"AskUserQuestion", "ExitPlanMode", "EnterPlanMode"}
+
+# what Claude is told when you ask through Clawd
+ASK_PROMPT = (
+    "The user is talking to you through ClawdPet, a little desktop pet. Your final message "
+    "is shown in a tiny speech bubble, so keep it very short and in plain text: no markdown, "
+    "no code blocks, no lists. If the user asked a question, answer it in at most 2-3 short "
+    "sentences. If the user asked you to do something, do it, then reply with exactly 'done' "
+    "followed by at most one short sentence about what you did, like 'done - added a "
+    ".gitignore'. If you couldn't do it, say why in one sentence."
+)
+ASK_TIMEOUT = 15 * 60
+FOLLOWUP_WINDOW = 15 * 60  # asks within this long continue the same conversation
+
+
+def find_claude():
+    for c in (shutil.which("claude"), "~/.local/bin/claude", "~/.claude/local/claude",
+              "/opt/homebrew/bin/claude", "/usr/local/bin/claude"):
+        if c:
+            c = os.path.expanduser(c)
+            if os.path.isfile(c) and os.access(c, os.X_OK):
+                return c
+    return None
 
 # ---------------------------------------------------------------- sprite ----
 # 14 x 9 grid. Body rows 0-6, legs rows 7-8.
@@ -165,12 +187,6 @@ SOUNDS = {
     "alert": find_sound(["Funk", "dialog-warning", "bell", "message"]),
 }
 
-POKE_LINES = [
-    "hi!", "*clack clack*", "i'm keeping an eye on claude for you",
-    "need anything?", "beep boop", "*happy crab noises*", "pinch!",
-    "don't mind me, just climbing", "is it snack time?",
-]
-
 FLAGS = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
          | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
 
@@ -215,6 +231,7 @@ class Bridge(QObject):
     perm = Signal(object)
     cancel = Signal(object)
     debug = Signal(object)
+    answer = Signal(object)
 
 
 # --------------------------------------------------------------- bubble ----
@@ -332,6 +349,74 @@ class Bubble(QWidget):
         self.adjustSize()
 
 
+class AskBox(QWidget):
+    """Little text box for asking Claude something. Unlike the other windows it
+    takes keyboard focus."""
+
+    def __init__(self, app):
+        super().__init__()
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                            | Qt.WindowType.Tool)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        if IS_MAC:
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+        self.app = app
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        frame = QFrame(objectName="bubble")
+        frame.setStyleSheet(BUBBLE_CSS.replace("BORDER", "#D97757") + ASK_CSS)
+        outer.addWidget(frame)
+        v = QVBoxLayout(frame)
+        v.setContentsMargins(10, 8, 10, 8)
+        v.setSpacing(6)
+        self.title = QLabel(objectName="title")
+        v.addWidget(self.title)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText("ask a question or give it a task...")
+        self.edit.setMinimumWidth(260)
+        self.edit.returnPressed.connect(self._submit)
+        row.addWidget(self.edit)
+        send = QPushButton("Ask", objectName="allow")
+        send.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        send.clicked.connect(self._submit)
+        row.addWidget(send)
+        v.addLayout(row)
+        self.hint = QLabel(objectName="hint")
+        v.addWidget(self.hint)
+
+    def open(self, where, followup):
+        self.title.setText(f"ask claude  ·  in {where}")
+        self.hint.setText("continuing your last chat · Esc to close" if followup
+                          else "Enter to send · Esc to close")
+        self.adjustSize()
+        self.show()
+        self.raise_()
+        if IS_MAC:
+            try:
+                from AppKit import NSApplication
+                NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+            except Exception:
+                pass
+        self.activateWindow()
+        self.edit.setFocus()
+
+    def _submit(self):
+        text = self.edit.text().strip()
+        if text:
+            self.edit.clear()
+            self.hide()
+            self.app.ask(text)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Escape:
+            self.hide()
+        else:
+            super().keyPressEvent(e)
+
+
 # ------------------------------------------------------------------ pet ----
 class ClawdPet(QWidget):
     def __init__(self, bridge):
@@ -345,6 +430,15 @@ class ClawdPet(QWidget):
         bridge.perm.connect(self.enqueue_permission)
         bridge.cancel.connect(self.cancel_permission)
         bridge.debug.connect(self._debug)
+        bridge.answer.connect(self._on_answer)
+        self.bridge = bridge
+        self.askbox = AskBox(self)
+        self.ask_proc = None
+        self.ask_question = None
+        self.ask_sid = None
+        self.ask_time = 0
+        self.ask_cwd = None
+        self.last_cwd = None
 
         # --- state
         self.t = 0
@@ -400,6 +494,8 @@ class ClawdPet(QWidget):
         self.watchdog.start(20_000)
 
     def _watchdog(self):
+        if self.ask_proc:
+            return  # our own `claude -p` would count as Claude running
         running = claude_running()
         if running:
             self.saw_claude = True
@@ -470,6 +566,10 @@ class ClawdPet(QWidget):
 
     # --------------------------------------------------------- bubble --
     def show_bubble(self, kind, title, body="", code="", buttons=False, timeout=None):
+        if self.askbox.isVisible():
+            if kind == "activity" or self.askbox.edit.text().strip():
+                return  # don't cover the ask box while you're typing
+            self.askbox.hide()
         self.bubble_kind = kind
         self.bubble.fill(kind, title, body, code, buttons)
         self._bub_pos = None
@@ -491,7 +591,27 @@ class ClawdPet(QWidget):
             return
         self.show_bubble("msg", title, body, code, False, timeout)
 
+    def _place_near(self, w):
+        """Put a bubble-like window next to Clawd, on whichever side has room."""
+        side = {"floor": "bottom", "air": "bottom", "ceiling": "top",
+                "left": "left", "right": "right"}[self.surface]
+        bw, bh = w.width(), w.height()
+        cx, cy = self._center()
+        gap = TALL / 2 + 10
+        if side == "bottom":
+            x, y = cx - bw / 2, cy - gap - 12 - bh
+        elif side == "top":
+            x, y = cx - bw / 2, cy + gap + 12
+        elif side == "left":
+            x, y = cx + gap + 4, cy - bh / 2
+        else:
+            x, y = cx - gap - 4 - bw, cy - bh / 2
+        L, T, R, B = self._bounds()
+        w.move(int(max(L, min(R - bw, x))), int(max(T, min(B - bh, y))))
+
     def _place_bubble(self):
+        if self.askbox.isVisible():
+            self._place_near(self.askbox)
         if self.bubble_kind is None:
             return
         side = {"floor": "bottom", "air": "bottom", "ceiling": "top",
@@ -569,6 +689,18 @@ class ClawdPet(QWidget):
         project = os.path.basename(d.get("cwd") or "") or "claude"
         now = time.time()
         self._wake()
+        if d.get("_ask"):
+            # Clawd's own `claude -p`: show what it's doing, skip the greetings
+            # and celebrations (the answer bubble covers that)
+            if ev == "PreToolUse" and self.show_activity and self.bubble_kind in (None, "activity"):
+                self.show_bubble("activity", f"{project}: {d.get('tool_name', 'tool')}",
+                                 code=summarize(d.get("tool_input")), timeout=6)
+            elif ev in ("Stop", "SessionEnd"):
+                for p in [p for p in self.perms if p.data.get("session_id") == sid]:
+                    self.cancel_permission(p)
+            return
+        if d.get("cwd"):
+            self.last_cwd = d["cwd"]
         if ev == "SessionEnd":
             self.alive.discard(sid)
             # give /clear (end + start) and the closing claude process a moment
@@ -627,6 +759,13 @@ class ClawdPet(QWidget):
                 self.mode = "idle"
 
     def _debug(self, data):
+        if "ask" in data:
+            self.ask(data["ask"])
+        if data.get("close_ask"):
+            self.askbox.hide()
+        if data.get("open_ask"):
+            self.askbox.open(self._short_dir(self._ask_dir()), False)
+            self._place_near(self.askbox)
         if "surface" in data:
             self.surface = data["surface"]
             self.walking = False
@@ -976,14 +1115,108 @@ class ClawdPet(QWidget):
             self.next_think = time.time() + random.uniform(1, 3)
         else:
             self._hop(10)
-            if self.bubble_kind in (None, "activity"):
-                if self.perms:
-                    self._show_current_perm()
-                else:
-                    n = len(self.sessions)
-                    line = (f"{n} claude session{'s' if n != 1 else ''} working..."
-                            if n else random.choice(POKE_LINES))
-                    self.message(line, timeout=3)
+            if self.perms:
+                self._show_current_perm()
+            elif self.ask_proc:
+                self.message("still on it...", self.ask_question, timeout=4)
+            elif self.askbox.isVisible():
+                self.askbox.hide()
+            else:
+                if self.bubble_kind in ("msg", "activity"):
+                    self.hide_bubble()
+                cwd = self._ask_dir()
+                followup = bool(self.ask_sid and cwd == self.ask_cwd
+                                and time.time() - self.ask_time < FOLLOWUP_WINDOW)
+                self.askbox.open(self._short_dir(cwd), followup)
+                self._place_near(self.askbox)
+
+    # ----------------------------------------------------------- asking --
+    def _ask_dir(self):
+        """Ask in the project you last used Claude in (or your home folder)."""
+        if self.last_cwd and os.path.isdir(self.last_cwd):
+            return self.last_cwd
+        return os.path.expanduser("~")
+
+    @staticmethod
+    def _short_dir(path):
+        home = os.path.expanduser("~")
+        return "~" if path == home else os.path.basename(path.rstrip("/")) or path
+
+    def ask(self, question):
+        claude = find_claude()
+        if not claude:
+            self.message("can't find claude", "is Claude Code installed and on your PATH?", timeout=8)
+            return
+        cwd = self._ask_dir()
+        cmd = [claude, "-p", question, "--output-format", "json", "--append-system-prompt", ASK_PROMPT]
+        if self.ask_sid and cwd == self.ask_cwd and time.time() - self.ask_time < FOLLOWUP_WINDOW:
+            cmd += ["--resume", self.ask_sid]
+        env = dict(os.environ, CLAWDPET_ASK="1", CLAWDPET_PORT=str(PORT))
+        try:
+            proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        except OSError as err:
+            self.message("couldn't start claude", str(err), timeout=8)
+            return
+        self.ask_proc, self.ask_question, self.ask_cwd = proc, question, cwd
+        self.sessions["__ask__"] = time.time()
+        self.mode = "working"
+        self.show_bubble("activity", f"{self._short_dir(cwd)}: thinking...", code=question, timeout=6)
+
+        def wait():
+            try:
+                out, err = proc.communicate(timeout=ASK_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out, err = proc.communicate()
+                err = "took too long, gave up"
+            self.bridge.answer.emit({"proc": proc, "out": out, "err": err, "code": proc.returncode})
+
+        threading.Thread(target=wait, daemon=True).start()
+
+    def stop_asking(self):
+        if self.ask_proc:
+            self.ask_proc.terminate()
+
+    def _on_answer(self, r):
+        if r["proc"] is not self.ask_proc:
+            return
+        self.ask_proc = None
+        self.sessions.pop("__ask__", None)
+        if self.bubble_kind == "activity":
+            self.hide_bubble()
+        text, failed = "", True
+        try:
+            data = json.loads(r["out"] or "{}")
+            text = (data.get("result") or "").strip()
+            failed = bool(data.get("is_error")) or not text
+            if data.get("session_id"):
+                self.ask_sid = data["session_id"]
+                self.ask_time = time.time()
+        except ValueError:
+            pass
+        if failed:
+            why = text or (r["err"] or "").strip().splitlines()[-1:] or ["no answer"]
+            why = why if isinstance(why, str) else why[0]
+            if r["code"] in (-15, 143):
+                why = "stopped"
+            self.mode = "idle"
+            self.message("hmm, that didn't work", why[:300], timeout=10)
+            return
+        if len(text) > 600:
+            text = text[:597] + "..."
+        if text.lower().startswith("done"):
+            rest = text[4:].lstrip(" .!:-–—").strip()
+            self.mode = "happy"
+            self.mode_until = time.time() + 3
+            self._hop(11)
+            self._sparkle(14)
+            self._sound("done")
+            self.message("done!", rest, timeout=10)
+        else:
+            self.mode = "idle"
+            self._hop(8)
+            self.message("claude says", text, timeout=min(60, 8 + len(text) / 15))
 
     def contextMenuEvent(self, e):
         m = QMenu()
@@ -1021,11 +1254,23 @@ class ClawdPet(QWidget):
             item("Come down", come_down)
         item("Wake up" if self.mode == "sleep" else "Take a nap", nap)
         item("Hide bubble", self.hide_bubble)
+        if self.ask_proc:
+            item("Stop asking", self.stop_asking)
+        elif self.ask_sid:
+            item("Start a new chat", lambda: setattr(self, "ask_sid", None))
         item("Close with Claude", lambda: toggle("autoclose"), self.autoclose)
         m.addSeparator()
         item("Quit", QApplication.instance().quit)
         m.exec(e.globalPos())
 
+
+ASK_CSS = """
+QLineEdit {
+  border: 2px solid #141413; border-radius: 6px; padding: 4px 6px;
+  background: #ffffff; color: #141413; font-size: 10pt;
+}
+#hint { color: #8a877c; font-size: 8pt; }
+"""
 
 BUBBLE_CSS = """
 #bubble { background-color: #faf9f5; border: 2px solid BORDER; border-radius: 10px; }
@@ -1085,6 +1330,7 @@ def make_handler(bridge):
                 self._send(400)
                 return
 
+            data["_ask"] = self.headers.get("X-Clawdpet-Ask") == "1"
             if self.path == "/hook/PermissionRequest":
                 self._permission(data)
             elif self.path.startswith("/hook/"):
@@ -1104,7 +1350,7 @@ def make_handler(bridge):
                 return
             p = Pending({
                 "session_id": data.get("session_id"), "cwd": data.get("cwd"),
-                "tool_name": tool, "summary": summarize(data.get("tool_input")),
+                "tool_name": tool, "summary": summarize(data.get("tool_input")), "_ask": data["_ask"],
             })
             bridge.perm.emit(p)
             deadline = time.time() + PERM_TIMEOUT
