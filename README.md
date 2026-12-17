@@ -34,12 +34,16 @@ cd clawdpet
 python3 install.py   # adds the hooks to ~/.claude/settings.json (backs it up first)
 ```
 
-That's it: Clawd now pops up whenever you start Claude Code and leaves once
-the last Claude Code session is closed. The very first start takes about a minute
+That's it. You now have a **ClawdPet app** (in your app menu on Linux, in
+Launchpad / Spotlight / `~/Applications` on macOS) that you can open any time, even
+without Claude Code running. On top of that, Clawd pops up by itself whenever you
+start Claude Code and leaves again once the last Claude Code session is closed
+(unless you opened the app yourself, then it stays). The very first start takes about a minute
 while `run.sh` installs Qt into `./.venv`. Restart any Claude Code sessions that
 were already open so they pick up the hooks.
 
-- Start it by hand: `./run.sh`
+- Start it from a terminal: `./run.sh`
+- Just the app, without touching Claude Code's settings: `python3 install.py --no-hooks`
 - Keep it around after Claude closes: untick **Close with Claude** in its right-click
   menu, or set `CLAWDPET_AUTOCLOSE=0`
 - Don't launch it with Claude: set `CLAWDPET_AUTOSTART=0`
