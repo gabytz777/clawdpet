@@ -45,6 +45,8 @@ S = int(os.environ.get("CLAWDPET_SCALE", "6"))  # size of one "pixel"
 FPS = 30
 SLEEP_AFTER = 10 * 60  # seconds of quiet before napping
 STALE_SESSION = 15 * 60
+# quit by itself once Claude Code is closed (set CLAWDPET_AUTOCLOSE=0 to keep it around)
+AUTOCLOSE = os.environ.get("CLAWDPET_AUTOCLOSE", "1") == "1"
 
 HALF = 7 * S          # half the pet's width (along the surface)
 TALL = 9 * S          # pet height (away from the surface)
@@ -131,6 +133,17 @@ def wrap_code(s, width=42, max_lines=6):
         out = out[:max_lines]
         out[-1] = out[-1][: width - 1] + "…"
     return "\n".join(out)
+
+
+def claude_running():
+    """True/False if we can tell whether a `claude` process exists, None if we can't."""
+    if not shutil.which("pgrep"):
+        return None
+    try:
+        return subprocess.run(["pgrep", "-x", "claude"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=2).returncode == 0
+    except Exception:
+        return None
 
 
 def find_sound(names):
@@ -350,6 +363,9 @@ class ClawdPet(QWidget):
         self.particles = []
         self.last_event = time.time()
         self.sessions = {}  # session_id -> last seen time (while working)
+        self.alive = set()  # sessions we've heard from and that haven't ended
+        self.autoclose = AUTOCLOSE
+        self.saw_claude = bool(claude_running())
         self.perms = []
         self.bubble_kind = None  # None | perm | msg | activity
         self.bubble_hide_at = None
@@ -377,6 +393,30 @@ class ClawdPet(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(int(1000 / FPS))
+
+        # every so often: has Claude Code been closed (or crashed) without telling us?
+        self.watchdog = QTimer(self)
+        self.watchdog.timeout.connect(self._watchdog)
+        self.watchdog.start(20_000)
+
+    def _watchdog(self):
+        running = claude_running()
+        if running:
+            self.saw_claude = True
+        elif running is False and self.saw_claude:
+            self._maybe_quit()
+
+    def _maybe_quit(self):
+        """Quit once no Claude Code is left. Only does process checks when we can
+        see a `claude` process; otherwise goes by the sessions we've heard end."""
+        if not self.autoclose or self.perms:
+            return
+        running = claude_running()
+        if running:
+            self.saw_claude = True
+            return
+        if (running is False and self.saw_claude) or not self.alive:
+            QApplication.instance().quit()
 
     # ------------------------------------------------------- geometry --
     def _bounds(self):
@@ -529,6 +569,12 @@ class ClawdPet(QWidget):
         project = os.path.basename(d.get("cwd") or "") or "claude"
         now = time.time()
         self._wake()
+        if ev == "SessionEnd":
+            self.alive.discard(sid)
+            # give /clear (end + start) and the closing claude process a moment
+            QTimer.singleShot(4000, self._maybe_quit)
+        else:
+            self.alive.add(sid)
 
         if ev == "SessionStart":
             if d.get("source") in (None, "startup"):
@@ -975,6 +1021,7 @@ class ClawdPet(QWidget):
             item("Come down", come_down)
         item("Wake up" if self.mode == "sleep" else "Take a nap", nap)
         item("Hide bubble", self.hide_bubble)
+        item("Close with Claude", lambda: toggle("autoclose"), self.autoclose)
         m.addSeparator()
         item("Quit", QApplication.instance().quit)
         m.exec(e.globalPos())

@@ -19,14 +19,21 @@ You need `python3` (3.9+) and `curl`. On a Mac, if `python3` isn't there, runnin
 once offers to install Apple's command line tools.
 
 ```sh
+git clone https://github.com/gabytz777/clawdpet.git
 cd clawdpet
 python3 install.py   # adds the hooks to ~/.claude/settings.json (backs it up first)
-./run.sh             # starts Clawd; the first run installs Qt into ./.venv (~1 min)
 ```
 
-Restart any open Claude Code sessions so they pick up the hooks.
+That's it: Clawd now pops up whenever you start Claude Code and leaves once
+the last Claude Code session is closed. The very first start takes about a minute
+while `run.sh` installs Qt into `./.venv`. Restart any Claude Code sessions that
+were already open so they pick up the hooks.
 
-- Start with your login: `python3 install.py --autostart`
+- Start it by hand: `./run.sh`
+- Keep it around after Claude closes: untick **Close with Claude** in its right-click
+  menu, or set `CLAWDPET_AUTOCLOSE=0`
+- Don't launch it with Claude: set `CLAWDPET_AUTOSTART=0`
+- Start with your login instead: `python3 install.py --autostart`
 - Remove everything: `python3 install.py --uninstall`
 - Options (environment variables): `CLAWDPET_SCALE` (size, default 6),
   `CLAWDPET_PERM_TIMEOUT` (seconds, default 120), `CLAWDPET_PORT` (default 47823)
